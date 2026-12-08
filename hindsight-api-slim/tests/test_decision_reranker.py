@@ -524,3 +524,17 @@ class TestFallback:
         # Without a decision model the configured reranker is the reranker, with nothing behind it.
         monkeypatch.setenv("HINDSIGHT_API_RECALL_DECISION_MODEL_PROVIDER", "none")
         assert CrossEncoderReranker().fallback is None
+
+
+async def test_a_huge_per_memory_context_does_not_push_the_memory_out():
+    """#6717: retain contexts can reach 38k characters. Prefixed whole, the per-candidate cap cut
+    the memory text itself off, so the model ranked the context, not the memory."""
+    client = _Client()
+    reranker = CrossEncoderReranker(cross_encoder=_reranker(client))
+    huge = "transcript line\n" * 2_500
+    await reranker.rerank("q", [_candidate("THE MEMORY A", "a " + huge), _candidate("THE MEMORY B", "b " + huge)])
+    memories = [q.instructions["memory"] for q in client.asked[0][1].values()]
+    assert [m[0] for m in memories] == ["a", "b"]
+    assert [m.endswith(": THE MEMORY A") for m in memories] == [True, False]
+    assert memories[1].endswith("...: THE MEMORY B")
+    assert all(len(m) < 300 for m in memories)
