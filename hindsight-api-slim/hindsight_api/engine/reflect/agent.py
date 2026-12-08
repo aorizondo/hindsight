@@ -638,7 +638,7 @@ async def _run_reflect_agent_inner(
     decision_orchestrated = evidence_is_sufficient_fn is not None
 
     # Transport-level output cap for the synthesis calls. Decoupled from
-    # ``max_tokens`` (a page-length target enforced via prompt + rewrite): None by
+    # ``max_tokens`` (a visible-length ceiling enforced via prompt + rewrite): None by
     # default so reasoning models run to a natural stop instead of truncating the
     # visible page mid-word (#3365). An operator can set a hard cost ceiling via
     # HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS.
@@ -1030,6 +1030,7 @@ async def _run_reflect_agent_inner(
                     max_tokens=max_tokens,
                     presenter=presenter,
                     finish_reason=reply.finish_reason,
+                    query=query,
                 )
             except DocumentSectionsInvalidError as exc:
                 # Re-ask on the same prefix with the field errors attached, the
@@ -1058,7 +1059,7 @@ async def _run_reflect_agent_inner(
         final_system = build_final_system_prompt(bank_profile.get("mission"), llm_output_language, directives, tz)
         chunks = split_context_history(context_history, max_context_tokens)
         # Every call below uses the transport-level cap, never the caller's
-        # max_tokens: that is a visible-length target carried as a prompt
+        # max_tokens: that is a visible-length ceiling carried as a prompt
         # directive (#3365) and enforced by the rewrite below, and capping the
         # transport with it would truncate thinking models mid-word — or, on the
         # map calls, starve the evidence extraction.
@@ -1123,7 +1124,7 @@ async def _run_reflect_agent_inner(
         # Enforce the visible-length budget before anything derives from the answer,
         # so structured output is built from the capped text — same order as the
         # done path.
-        rewrite = await _rewrite_to_length_budget(answer, None, max_tokens, llm_config)
+        rewrite = await _rewrite_to_length_budget(answer, None, max_tokens, llm_config, question=query)
         if rewrite.applied:
             answer = rewrite.markdown
             total_input_tokens += rewrite.input_tokens
@@ -1655,6 +1656,7 @@ async def _run_reflect_agent_inner(
                         max_tokens=max_tokens,
                         presenter=presenter,
                         finish_reason=result.finish_reason,
+                        query=query,
                     )
                 except DocumentSectionsInvalidError as exc:
                     # The document did not match the declared shape: hand the per-field errors
@@ -2310,16 +2312,22 @@ async def _rewrite_to_length_budget(
     document: StructuredDocument | None,
     max_tokens: int | None,
     llm_config: "AnyLLMProvider | None",
+    *,
+    question: str,
 ) -> LengthRewrite:
     """Shorten ``answer`` to the caller's visible-length budget, if it overruns.
 
-    ``max_tokens`` is a target for the *visible* answer, not a provider cap: on
+    ``max_tokens`` is a ceiling for the *visible* answer, not a provider cap: on
     thinking models a hard cap is eaten by reasoning tokens and truncates the
     answer mid-word (#3365). So it is enforced here, after the answer exists —
     which means every completion path has to call this. It used to live inline in
     the done path only, leaving forced final synthesis with nothing but the prompt
     directive from #3389 onwards, on exactly the long-running questions where
     callers are most exposed (#4156).
+
+    ``question`` is what the answer was written for. Without it the rewrite
+    decides what is "key" from the text alone, and can drop the one detail the
+    caller asked about (#7247).
 
     Cost is bounded by the separate ``reflect_max_completion_tokens`` config
     (uncapped by default), never by ``max_tokens``.
@@ -2335,19 +2343,19 @@ async def _rewrite_to_length_budget(
     if document is not None:
         rewrite_system = (
             "Shorten the user's document so it fits within the requested token budget. "
-            "Preserve the key facts and the document's structure; drop lower-priority detail. "
+            "Keep what answers the question and the document's structure; drop detail the question does not need. "
             'Respond ONLY with JSON: {"sections": [{"heading": "...", "level": 2, '
             '"blocks": ["...", "..."]}]}. A heading carries no "#", and each block is one '
             "paragraph, list, table or code fence."
         )
-        rewrite_user = f"Target budget: {max_tokens} tokens.\n\nDocument to shorten:\n{answer}"
+        rewrite_user = f"Target budget: {max_tokens} tokens.\n\nQuestion:\n{question}\n\nDocument to shorten:\n{answer}"
     else:
         rewrite_system = (
             "Rewrite the user's text so it fits within the requested token budget. "
-            "Preserve the key facts and structure; drop lower-priority detail. "
+            "Keep what answers the question and the text's structure; drop detail the question does not need. "
             "Respond with the rewritten text only, no preamble."
         )
-        rewrite_user = f"Target budget: {max_tokens} tokens.\n\nText to rewrite:\n{answer}"
+        rewrite_user = f"Target budget: {max_tokens} tokens.\n\nQuestion:\n{question}\n\nText to rewrite:\n{answer}"
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": rewrite_system},
@@ -2583,6 +2591,8 @@ async def _process_done_tool(
     response_schema: dict | None = None,
     max_tokens: int | None = None,
     finish_reason: str | None = None,
+    *,
+    query: str,
 ) -> ReflectAgentResult:
     """Process the done tool call and return the result."""
     args = done_call.arguments
@@ -2619,7 +2629,7 @@ async def _process_done_tool(
         )
 
     final_usage = usage
-    rewrite = await _rewrite_to_length_budget(answer, document, max_tokens, llm_config)
+    rewrite = await _rewrite_to_length_budget(answer, document, max_tokens, llm_config, question=query)
     if rewrite.applied:
         document, answer = rewrite.structure, rewrite.markdown
         final_usage = TokenUsageSummary(

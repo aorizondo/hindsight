@@ -907,24 +907,27 @@ def _bank_identity_section(bank_profile: dict, additional_context: str | None) -
 
 
 def _length_directive(max_tokens: int | None) -> str | None:
-    """Soft visible-length directive for a synthesis prompt, or None.
+    """Visible-length directive for a synthesis prompt, or None.
 
-    ``max_tokens`` is the desired *visible* length of the answer (e.g. a mental
+    ``max_tokens`` is the most the *visible* answer may hold (e.g. a mental
     model page's ``max_tokens``). It is communicated as a prompt directive
     rather than enforced by truncating the provider call: on thinking models the
     provider budget is consumed by reasoning tokens, so a hard cap cuts the page
-    off mid-word (#3365). The hard length guarantee is the post-hoc rewrite in
-    the agent; this directive just steers the model toward the target so the
-    rewrite rarely has to fire.
+    off mid-word (#3365). The hard guarantee is the post-hoc rewrite in the
+    agent, which fires one token past ``max_tokens``.
+
+    So the directive names the same ceiling the rewrite checks. It used to ask
+    for "approximately" ``max_tokens`` and rank finishing cleanly above length,
+    so an answer that took it at its word and ran a little over was generated a
+    second time (#7247).
     """
     if max_tokens is None:
         return None
     return (
         "\n## Length\n"
-        f"Aim for a complete, self-contained answer of approximately {max_tokens} tokens. "
-        "Finishing cleanly matters more than length: end on a complete sentence and NEVER stop "
-        "mid-word, mid-list, or mid-code-fence. If you near the budget, wrap up gracefully rather "
-        "than cutting off."
+        f"The answer must be at most {max_tokens} tokens. If the material does not fit, keep what "
+        "most directly answers the question and summarize or drop the rest. End on a complete "
+        "sentence; never stop mid-word, mid-list or mid-code-fence."
     )
 
 
@@ -939,7 +942,7 @@ def build_final_prompt(
 ) -> str:
     """Build the final prompt when forcing a text response (no tools).
 
-    ``max_tokens`` is the soft visible-length target (see ``_length_directive``).
+    ``max_tokens`` is the visible-length ceiling (see ``_length_directive``).
 
     ``llm_output_language`` closes the prompt with :func:`output_language_directive`.
     It rides on the USER message, not the system prompt, because it has to be the last

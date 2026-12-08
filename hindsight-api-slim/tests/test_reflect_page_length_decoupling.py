@@ -33,9 +33,10 @@ BANK = {"name": "TestBank", "mission": "Testing"}
 def test_build_final_prompt_includes_length_directive():
     prompt = build_final_prompt("q", [], BANK, max_tokens=3072)
     assert "## Length" in prompt
-    assert "approximately 3072 tokens" in prompt
+    # The same ceiling the post-hoc rewrite checks, not a target to land near (#7247).
+    assert "at most 3072 tokens" in prompt
     # The whole point: steer toward a clean stop, never a hard mid-word cut.
-    assert "NEVER stop" in prompt
+    assert "never stop mid-word" in prompt
 
 
 def test_build_final_prompt_omits_length_directive_when_unset():
@@ -122,7 +123,7 @@ async def test_forced_synthesis_uncapped_by_default(monkeypatch):
         assert result.text == "Synthesized final answer."
         # Uncapped transport; page length reached the model via the prompt.
         assert llm.call.await_args.kwargs["max_completion_tokens"] is None
-        assert "approximately 64 tokens" in llm.call.await_args.kwargs["messages"][1]["content"]
+        assert "at most 64 tokens" in llm.call.await_args.kwargs["messages"][1]["content"]
     finally:
         clear_config_cache()
 

@@ -92,7 +92,7 @@ client.MemoryAPI.Reflect(ctx, "my-bank").
 
 ### max_tokens
 
-Limits the length of the final generated response. Defaults to `4096`. This does not affect how much the agent can retrieve during the agentic loop — only the final answer length.
+The most tokens the final answer may hold. Defaults to `4096`. The model is told this limit, and an answer that still runs over it is shortened by one more LLM call, which is given the question so it keeps what was asked. This does not affect how much the agent can retrieve during the agentic loop — only the final answer length.
 
 ### response_schema
 
