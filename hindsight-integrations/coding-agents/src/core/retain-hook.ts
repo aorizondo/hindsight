@@ -124,6 +124,8 @@ export async function buildRetain(args: {
   retryUntil?: number;
   /** Resolved bank, recorded on the usage line. */
   bankId?: string;
+  /** The working folder the session writes from, kept on the cursor for an orphan replay. */
+  directory?: string;
   /** Injectable for tests; defaults to the per-session temp file. */
   usageCursors?: UsageCursorStore;
 }): Promise<void> {
@@ -173,6 +175,7 @@ export async function buildRetain(args: {
       stamp: args.stamp,
       retryUntil: args.retryUntil,
       transcriptPath,
+      directory: args.directory,
     });
     diag(harness, "retain_ok", { ms: Date.now() - t0, turns: turns.length, session: sessionId });
   } catch (e) {
@@ -240,9 +243,10 @@ export async function replayOrphanedSessions(args: {
     // A cursor with no file is a persistent-plugin session: only its host can give its turns back.
     const transcriptPath = cursor.paths?.at(-1);
     if (transcriptPath ? !existsSync(transcriptPath) : !args.fetchTurns) continue;
-    // Resolved from the bank id alone: the ended session's working folder is not known here, so a
-    // folder-scoped (`paths`) override does not apply — a `banks.<id>` section does.
-    const { cfg, bankId } = applyBankConfig(args.cfg, cursor.bank);
+    // Resolved against the folder the session wrote from, so its `paths` entry and its repository file
+    // apply here too. A cursor written before the folder was recorded has none: then the bank alone
+    // routes it, as it always did.
+    const { cfg, bankId } = applyBankConfig(args.cfg, cursor.bank, cursor.directory);
     if (cfg.disabled || !cfg.retainSessions) continue;
     if (transcriptPath && cfg.skipOriginators.length) {
       const originator = args.originator?.(transcriptPath);
@@ -280,7 +284,13 @@ export async function replayOrphanedSessions(args: {
         turns,
         turns[0]?.timestamp ?? new Date().toISOString(),
         harness,
-        { cursors, stamp: cursor.stamp, retryUntil: args.deadline, transcriptPath }
+        {
+          cursors,
+          stamp: cursor.stamp,
+          retryUntil: args.deadline,
+          transcriptPath,
+          directory: cursor.directory,
+        }
       );
       diag(harness, "retain_replayed", { ms: Date.now() - t0, session: sessionId });
     } catch (e) {
@@ -387,6 +397,7 @@ export async function runRetainHook(
     readLastMessage: spec.readLastMessage,
     retryUntil: hostDeadline,
     bankId,
+    directory: cwd,
     stamp: buildRetainStamp(cfg, {
       directory: cwd,
       sessionRoot,

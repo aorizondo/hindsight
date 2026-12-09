@@ -23,6 +23,7 @@ import {
 } from "./missions";
 import { version as PKG_VERSION } from "../../package.json";
 import { pool, semverGte, sleep } from "./util";
+import { ownerMarker, ownerOf } from "./project-config";
 import type { RetainStamp } from "./retain-stamp";
 
 /** Sent on every request so the server can tell which integration is calling. */
@@ -1267,6 +1268,18 @@ export class HindsightClient {
     let vanished = 0; // deleted under us mid-run — neither re-synced nor unchanged
     for (const page of pages) {
       const hit = existing.get(page.name.toLowerCase());
+      // A page a repository's own file defines (project-config.ts) is rewritten only over a live page
+      // whose question carries that repository's owner marker. The tree returns the question as the
+      // description. Never another project's page, nor one the user made by hand under the same name:
+      // skip it, and say so.
+      const owner = ownerOf(page.source_query);
+      if (hit && owner && !(hit.description ?? "").includes(ownerMarker(owner))) {
+        this.log(
+          `[bank] not re-syncing "${page.name}": a project file defines it, but the existing page ` +
+            `does not carry ${ownerMarker(owner)}`
+        );
+        continue;
+      }
       const body = {
         name: page.name,
         source_query: page.source_query,

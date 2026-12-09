@@ -925,6 +925,32 @@ describe("replayOrphanedSessions (#6097)", () => {
     expect(client.retain).not.toHaveBeenCalled();
   });
 
+  // The orphan's folder is on its cursor, so the folder's own `paths` entry (and its repository file)
+  // applies to the replay, not just the bank's. A cursor from before the folder was recorded still
+  // routes by bank alone, as it always did.
+  it("routes an orphan through the paths entry of the folder it was written from", async () => {
+    const cfg = resolveConfig({ apiToken: "test-key", paths: { "/work": { retainSessions: false } } });
+    const replayWith = async (directory?: string) => {
+      const cursors = memoryCursorStore();
+      await failedSession(cursors);
+      cursors.write("ended", { ...cursors.read("ended")!, ...(directory ? { directory } : {}) });
+      const client = stubClient();
+      await replayOrphanedSessions({
+        harness: "codex",
+        currentSessionId: "new",
+        cfg,
+        makeClient: () => client as unknown as HindsightClient,
+        deadline: Date.now() + 60_000,
+        cursors,
+        orphans: [{ sessionId: "ended", cursor: cursors.read("ended")! }],
+      });
+      return client.retain;
+    };
+
+    expect(await replayWith("/work/client-x")).not.toHaveBeenCalled();
+    expect(await replayWith()).toHaveBeenCalledTimes(1);
+  });
+
   // The failed save may have reached the server and only its response been lost: the replay must
   // go out as the SAME operation, or the server extracts the session twice (#6559).
   it("replays a first save whose response was lost as the same operation", async () => {

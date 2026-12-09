@@ -26,6 +26,7 @@ import { syncStatus } from "./status";
 import { applyBankConfig, DEFAULT_REFLECT_TOOL_TIMEOUT_MS, loadConfig } from "./config";
 import { diagFilePath } from "./diag";
 import { describeError } from "./log";
+import { projectReport } from "./project-config";
 import type { RetainStamp } from "./retain-stamp";
 import type { PageTrigger } from "./missions";
 
@@ -171,11 +172,10 @@ export function buildPageTools(
         // Resolve through the SAME pipeline the host used — including the `banks.<id>` section for
         // the bank this client is bound to, which may carry its own apiToken/apiUrl. A bare
         // loadConfig() would report a mismatch for every per-bank credential.
-        const cfg = applyBankConfig(
-          loadConfig({ harness: opts.harness }),
-          bankId,
-          opts.repoDir
-        ).cfg;
+        const globalCfg = loadConfig({ harness: opts.harness });
+        const cfg = applyBankConfig(globalCfg, bankId, opts.repoDir).cfg;
+        // The repository's own file, judged against the user's global config as the host judges it.
+        const project = projectReport(opts.repoDir, globalCfg);
         return ok({
           bank_id: bankId,
           harness,
@@ -183,6 +183,11 @@ export function buildPageTools(
           config: {
             path: configPath,
             exists: existsSync(configPath),
+            // The repository's own `.hindsight.json` for this workspace, or null. Its keys that apply
+            // and the ones dropped (with the reason) are listed next to it.
+            project_path: project.path,
+            project_keys: project.keys,
+            project_ignored: project.ignored,
             api_url: cfg.apiUrl,
             api_token_configured: Boolean(cfg.apiToken),
             disabled: cfg.disabled,

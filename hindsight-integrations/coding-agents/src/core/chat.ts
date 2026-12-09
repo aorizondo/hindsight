@@ -300,6 +300,8 @@ export async function retainLiveSession(
     retryUntil?: number;
     /** The transcript file the turns came from, when there is one — see RetainCursor.paths. */
     transcriptPath?: string;
+    /** The working folder the session writes from — see RetainCursor.directory. */
+    directory?: string;
   } = {}
 ): Promise<void> {
   const cursors = opts.cursors;
@@ -313,7 +315,8 @@ export async function retainLiveSession(
       opts.stamp,
       undefined,
       opts.retryUntil,
-      opts.transcriptPath
+      opts.transcriptPath,
+      opts.directory
     );
   // Serialised so the plan is made against the previous write-back's CONFIRMED cursor (see above).
   return serialize(cursors, sessionId, () =>
@@ -326,7 +329,8 @@ export async function retainLiveSession(
       opts.stamp,
       cursors,
       opts.retryUntil,
-      opts.transcriptPath
+      opts.transcriptPath,
+      opts.directory
     )
   );
 }
@@ -341,7 +345,8 @@ async function writeSession(
   cursors?: RetainCursorStore,
   /** Absolute time this write-back may keep retrying until; the caller owns its own clock. */
   retryUntil = Date.now() + DEFAULT_RETRY_WINDOW_MS,
-  transcriptPath?: string
+  transcriptPath?: string,
+  directory?: string
 ): Promise<void> {
   if (!turns.length) return;
   const refId = `conversation:${sessionId}`;
@@ -436,6 +441,8 @@ async function writeSession(
     turns: turns.length,
     fingerprint: fingerprintTurns(turns, turns.length),
     bank: client.bank,
+    // Kept so a replay of this session from another process resolves the same folder's overrides.
+    ...(directory ? { directory } : {}),
     ...(paths ? { paths } : {}),
     ...(segments ? { segments } : {}),
     ...(appendSupported ? { appendSupported: true } : {}),

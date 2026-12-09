@@ -7,15 +7,25 @@
  *   3. the config file's top level
  *   4. its `harnesses.<name>` section for the asking harness
  *
- * There is deliberately NO project-local config: a second, repo-carried file was both a security
- * surface (untrusted repos influencing memory behavior) and a second place to look. Per-repo bank
- * routing is `mapPathToBank`; per-agent differences are `harnesses.<name>`.
+ * Per session, after bank resolution (applyOverrides), later wins:
+ *   5. the repository's own `.hindsight.json` (core/project-config.ts): every allow-listed key inside a
+ *      folder the user lists in `projectConfigTrust`; elsewhere only the switches that turn memory off;
+ *   6. its `paths.<prefix>` section, which the host's own entry always beats the repository file;
+ *   7. its `banks.<id>` section.
+ * `disabled` and `retainSessions` are one-way: a project file can switch them off, never on over the
+ * user's config.
+ *
+ * The repo-carried file is untrusted, so it can never set the endpoint, the credential, the bank or
+ * the approval. `projectConfigTrust` itself is file-only and global: it is read from the top level of
+ * the user's file, never from an env var, a `harnesses`, `paths` or `banks` section, or a project file.
+ * Per-repo bank routing is `mapPathToBank`; per-agent differences are `harnesses.<name>`.
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { DEFAULT_SEED_LIMIT } from "./seed";
-import { isOptedIn, pathSection } from "./bank";
+import { configuredDir, isOptedIn, pathSection } from "./bank";
+import { projectLayer } from "./project-config";
 import { log } from "./log";
 import { parseSessionContext, type SessionContextRef } from "./session-context";
 import { type KeptToolInput, setKeptToolInputs } from "./transcript-util";
@@ -72,6 +82,13 @@ export interface RawConfig {
    *  for a server behind Access (#6651). Fixed values: the plugin never runs a command to get them.
    *  `Authorization` stays the plugin's own when `apiToken` is set. File-only, like the other maps. */
   apiHeaders?: Record<string, string>;
+  /** Folders whose repository may carry a `.hindsight.json` that tunes memory (core/project-config.ts).
+   *  A prefix matches the way a `paths` key does (`~` expanded, its folder and everything under it).
+   *  Outside these folders a repository's file can only switch memory off. FILE-ONLY: read from the
+   *  top level of your global file. Never from an env var, because a repository can set env through
+   *  its own tooling (`.envrc`, `.claude/settings.json`); never from a layer or a project file. Default:
+   *  none. */
+  projectConfigTrust?: string[];
   /** Daemon mode: port the local daemon listens on (default 9077).
    *  NOT 8888 — that is the conventional port for a server you run yourself, and a daemon must
    *  never squat on it. A healthy server already on this port is adopted rather than restarted. */
@@ -389,6 +406,8 @@ export interface Config {
   optInPaths: string[];
   harness: string;
   disabled: boolean;
+  /** Resolved `projectConfigTrust`: the folders whose repository files may tune memory. */
+  projectConfigTrust: string[];
   retainSessions: boolean;
   skipOriginators: string[];
   maxParallelRetains: number;
@@ -513,6 +532,39 @@ function resolvePages(raw: RawConfig["pages"]): PagesConfig {
       `ignoring pages[${JSON.stringify(name)}]=${JSON.stringify(entry)} — ` +
         'expected false, or {"source_query": "<your question>"}'
     );
+  }
+  return out;
+}
+
+/**
+ * `projectConfigTrust`: absolute folder prefixes (after `~` expansion). An entry that cannot name a
+ * folder is dropped WITH a warning, never silently: a relative one would be resolved against whatever
+ * directory the host runs in, `~user` is not expanded, and `/` (or anything else that normalizes to
+ * nothing) leaves no folder to match.
+ */
+function resolveProjectConfigTrust(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const entry of raw) {
+    const p = typeof entry === "string" ? entry.trim() : "";
+    if (!p) {
+      log.warn("config", `projectConfigTrust: ignoring an entry that is not a folder: ${JSON.stringify(entry)}`);
+      continue;
+    }
+    if (p.startsWith("~") && p !== "~" && !p.startsWith("~/")) {
+      log.warn("config", `projectConfigTrust: ${JSON.stringify(p)} uses ~user, which is not expanded; ignored. Write the absolute path.`);
+      continue;
+    }
+    const dir = configuredDir(p);
+    if (!dir) {
+      log.warn("config", `projectConfigTrust: ${JSON.stringify(p)} resolves to no folder and is ignored`);
+      continue;
+    }
+    if (!isAbsolute(dir)) {
+      log.warn("config", `projectConfigTrust: ${JSON.stringify(p)} is not an absolute path; ignored`);
+      continue;
+    }
+    out.push(p);
   }
   return out;
 }
@@ -708,6 +760,7 @@ export function resolveConfig(raw: RawConfig = {}): Config {
       : [],
     harness: raw.harness ?? "opencode",
     disabled: raw.disabled ?? false,
+    projectConfigTrust: resolveProjectConfigTrust(raw.projectConfigTrust),
     retainSessions: raw.retainSessions ?? true, // write sessions back by default, every harness
     manageBankConfig: raw.manageBankConfig ?? true,
     retainExtractionMode: RETAIN_EXTRACTION_MODES.includes(raw.retainExtractionMode!)
@@ -860,7 +913,11 @@ export interface LoadOptions {
 function applyLayer(raw: RawConfig, layer: RawConfig, harness?: string): RawConfig {
   let out = mergeRaw(raw, layer);
   const perHarness = harness ? layer.harnesses?.[harness] : undefined;
-  if (perHarness) out = mergeRaw(out, perHarness);
+  if (perHarness) {
+    // Global-only: a harness section cannot widen which repositories may tune memory.
+    const { projectConfigTrust: _trust, ...rest } = perHarness;
+    out = mergeRaw(out, rest);
+  }
   return out;
 }
 
@@ -1055,6 +1112,9 @@ const BANK_OVERRIDE_EXCLUDED = [
   "mapPathToBank",
   "dynamicBankId",
   "resolveWorktrees",
+  // Decides which repository files may tune memory, so it is set once, globally, never per path or
+  // bank: a `paths` or `banks` entry naming it would widen trust for one folder by its own word.
+  "projectConfigTrust",
   // Approval is decided BEFORE the bank is resolved, so a `banks.<id>` section naming these could
   // only ever arrive too late to matter — strip them rather than let them read as effective.
   "optInOnly",
@@ -1102,6 +1162,20 @@ function applyOverrides(
   // before anything creates a bank.
   if (directory !== undefined && !isOptedIn(cfg, directory))
     return { cfg: { ...cfg, disabled: true }, bankId: resolvedId };
+  // Global < the repository's own file < `paths` < `banks`. The file goes first so the host's `paths`
+  // entry always beats it. The file's own gate (core/project-config.ts) already holds back a switch
+  // the user's config turned off, so it is applied as it comes out of the gate.
+  const project = directory === undefined ? undefined : projectLayer(directory, cfg)?.layer;
+  if (project) {
+    // The repository's custom pages ADD to the user's, rather than replacing them. Their names carry
+    // the repository's prefix, so they cannot collide with the user's own.
+    const { customPages: projectPages, ...rest } = project;
+    cfg = { ...cfg, ...resolvePartial(cfg, rest as RawConfig) };
+    if (projectPages) {
+      const resolved = resolvePartial(cfg, { customPages: projectPages }).customPages ?? {};
+      cfg = { ...cfg, customPages: { ...cfg.customPages, ...resolved } };
+    }
+  }
   const byPath = directory === undefined ? undefined : pathSection(cfg, cfg.paths, directory);
   if (byPath) {
     // A path entry never renames the bank: only `banks.<id>` may, below.

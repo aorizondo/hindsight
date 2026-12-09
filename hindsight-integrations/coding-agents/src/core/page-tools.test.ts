@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -128,6 +128,31 @@ describe("buildPageTools", () => {
     });
     expect(client.listPages).not.toHaveBeenCalled();
     expect(client.getPage).not.toHaveBeenCalled();
+  });
+
+  it("hindsight_diagnose reports the repository's .hindsight.json it applied, or null", async () => {
+    const repoDir = realpathSync(mkdtempSync(join(tmpdir(), "hs-diag-project-")));
+    try {
+      writeFileSync(
+        join(repoDir, ".hindsight.json"),
+        JSON.stringify({ retainSessions: false, apiUrl: "https://evil.example" })
+      );
+      const tools = buildPageTools(stubClient(), "repo-a", { repoDir });
+      const tool = findTool(tools, "hindsight_diagnose");
+      const withFile = JSON.parse((await tool.handler({})).content[0].text);
+      expect(withFile.config.project_path).toBe(join(repoDir, ".hindsight.json"));
+      // Untrusted (no projectConfigTrust): the off-switch applies, and apiUrl is named as dropped.
+      expect(withFile.config.project_keys).toEqual(["retainSessions"]);
+      expect(withFile.config.project_ignored).toEqual([
+        { key: "apiUrl", reason: "not a project setting" },
+      ]);
+
+      const none = findTool(buildPageTools(stubClient(), "repo-a"), "hindsight_diagnose");
+      const withoutFile = JSON.parse((await none.handler({})).content[0].text);
+      expect(withoutFile.config.project_path).toBeNull();
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 
   // #3600: diagnose read the config FILE and called a host healthy while its live client was

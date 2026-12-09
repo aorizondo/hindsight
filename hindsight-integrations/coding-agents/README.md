@@ -601,15 +601,18 @@ Configuration is **one JSON file**: `~/.hindsight/coding-agent.json`. Layering, 
    (`HINDSIGHT_<FIELD_IN_CAPS>`), for containers and CI that inject config rather than write a file
 3. the file's top level
 4. its `harnesses.<name>` section — per-agent override
-5. its `paths.<prefix>` section — per-directory override, applied after the bank is resolved
+5. the repository's own `.hindsight.json` — a limited set of keys, see
+   [Per-project settings](#per-project-settings--hindsightjson)
+6. its `paths.<prefix>` section — per-directory override, applied after the bank is resolved and
+   after the repository's file, so your entry always wins over it
    (see [Per-directory overrides](#per-directory-overrides--pathsprefix))
-6. its `banks.<resolvedBankId>` section — per-repo override, applied after the bank is resolved
+7. its `banks.<resolvedBankId>` section — per-repo override, applied after the bank is resolved
    (see [Per-repo opt-in/out](#per-repo-opt-inout--banksbankid))
 
 Environment variables are a **fallback**: the file wins wherever it sets a value, so adding env to
-an existing setup changes nothing. The list-valued settings, `retainTags`, `recallTags` and `optInPaths`, take
-a comma-separated value (`HINDSIGHT_RETAIN_TAGS="project:{gitProject},env:work"`); entries are
-trimmed and blanks dropped.
+an existing setup changes nothing. The list-valued settings, `retainTags`, `recallTags`, `optInPaths` and
+take a comma-separated value (`HINDSIGHT_RETAIN_TAGS="project:{gitProject},env:work"`);
+entries are trimmed and blanks dropped.
 The map-valued settings (`mapPathToBank`, `harnesses`, `paths`, `banks`, `retainMetadata`) are file-only —
 per-key branching doesn't survive flattening into one variable. `maxParallelRetains` is available
 as `HINDSIGHT_MAX_PARALLEL_RETAINS` for containers and CI.
@@ -1065,6 +1068,72 @@ path section. Any connection setting can be overridden — `serverMode`, `apiUrl
 `apiToken` — so one directory can use a local daemon while another uses Cloud or a self-hosted
 server. The token is re-read on a rejected request, like the top-level `apiToken`, but only while
 the directory still points at the same server.
+
+### Per-project settings — `.hindsight.json`
+
+A repository can carry its own memory settings in `.hindsight.json` at its checkout root: the
+directory holding `.git`, which for a linked worktree is the worktree's own root. Only that file is
+read. Ancestors and subfolders are never searched, so a copy under `node_modules` or `vendor` does
+nothing, and a symbolic link is refused. Outside a repository, the session directory itself is the
+checkout root.
+
+Because a cloned repository brings this file, it is **untrusted**, and what it may set depends on
+where the repository sits. List the folders you trust in your own config, under `projectConfigTrust`:
+
+```jsonc
+{
+  "projectConfigTrust": ["~/work", "~/oss/maintained-by-me"],
+}
+```
+
+A prefix matches the way a `paths` key does: the folder and everything under it, with `~` expanded.
+It must be absolute, or start with `~/`. It is **file-only**: read only from the top level of your
+global file. It is never read from an environment variable, because a repository can set env through
+its own tooling (`.envrc`, `.claude/settings.json`). It is never read from a `harnesses`, `paths` or
+`banks` section, nor from a project file, and it defaults to none. An entry that names no folder is
+dropped with a warning: `/` resolves to nothing, `~user` is not expanded, and a relative path is
+ambiguous. The check is against the checkout root that holds the file, so a linked worktree outside a
+trusted folder is untrusted even when its main checkout is trusted.
+
+- **Inside a trusted folder** the file may set these keys: `retainTags`, `retainMetadata`,
+  `retainSessions`, `recallTags`, `recallTagsMatch`, `recallOptions`, `autoInject`,
+  `autoInjectEveryTurns`, `injectQueryMaxChars`, `sessionContext`, `customPages`, `toolGuideExtra`,
+  `toolGuideMoments`, `pageRefreshEveryTurns`, `observationScopes` and `disabled`.
+- **Outside one**, only the two switches that turn memory off are accepted: `disabled: true` and
+  `retainSessions: false`. Every other key is dropped.
+
+Everything else is dropped in any folder, with one warning that names each dropped key and why. That
+covers the endpoint and credential (`apiUrl`, `apiToken`, `apiHeaders`, `serverMode`), the bank
+(`bankId`, `bankIdTemplate`, `dynamicBankId`, `mapPathToBank`), approval (`optInOnly`, `optInPaths`),
+the `paths`, `banks` and `harnesses` sections, and the settings that rewrite bank-wide state for every
+project sharing a bank (`pageScope`, `retainContext`, `retainExtractionMode`). Those stay in your own
+configuration.
+
+Precedence, later wins: your global config, then the repository's file, then your `paths` entry,
+then your `banks.<id>` section. `disabled` and `retainSessions` are one-way: a repository can switch
+them off, but it cannot turn them on over your global config. A `paths` entry is yours and always
+wins. An empty `recallTags` list is ignored. The file cannot opt a folder in, and it cannot re-enable
+a folder that your global `disabled` or a `paths` entry turned off.
+
+Caps on what a trusted file may ask for:
+
+- `recallOptions` takes only `types`, `budget` (`low`, `mid` or `high`), `max_tokens` (at most 8000)
+  and `prefer_observations`.
+- `injectQueryMaxChars` is at most 8000, and `autoInjectEveryTurns` is at least 1 when set.
+- `customPages` takes at most 5 pages. Each is named `<repository> · <name>` (the prefix is added if
+  missing), its question is cut to 1000 characters, and it ends with the marker `[hs-owner:<repository>]`.
+  Its tags stay exactly the ones you wrote, because tags filter the memories a page reads from. A later
+  sync rewrites a page the file defines only where the existing page's question carries that marker.
+  The file's custom pages add to your own `customPages`, rather than replacing them.
+  A page of another project, or one you made by hand under the same name, is left alone, with a log
+  line saying so.
+- `toolGuideExtra` and `toolGuideMoments` are labelled as the repository's own words, not plugin
+  guidance, and cut to 2000 characters in total.
+
+A file that is not valid JSON, or whose top level is not an object, is ignored with a warning that
+names the error and the path, never its contents. The file is re-read when it changes, and
+`hindsight_diagnose` reports the path it used as `project_path`, the keys that applied as
+`project_keys`, and the keys that were dropped as `project_ignored`, each with its reason.
 
 ### Bank resolution
 

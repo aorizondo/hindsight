@@ -433,6 +433,7 @@ export class RuntimeCore {
           this.harness,
           {
             cursors: this.cursors,
+            directory: this.projectDir,
             stamp: buildRetainStamp(this.cfg, {
               directory: this.projectDir,
               harness: this.harness,

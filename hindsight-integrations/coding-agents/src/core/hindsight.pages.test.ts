@@ -289,6 +289,47 @@ describe("HindsightClient page reads", () => {
     expect(c.pagesSupported).toBe(true);
   });
 
+  it("seedPages: a page a project file defines is rewritten only over a page whose question carries its owner marker", async () => {
+    // Another project's page, a page the user made by hand, the project's own page, and a page from
+    // the user's global config. Only the last two may be re-synced: the project file may not rewrite
+    // what it does not own, and the global config keeps its own behaviour. The marker is read from
+    // the question the tree returns as the description, never from the page's tags (a memory filter).
+    const patched: string[] = [];
+    const logs: string[] = [];
+    const nodes = [
+      { id: "kp-theirs", kind: "page", name: "client-x · Roadmap", description: "stale\n[hs-owner:other-repo]" },
+      { id: "kp-hand", kind: "page", name: "client-x · Notes", description: "stale" },
+      { id: "kp-own", kind: "page", name: "client-x · Mine", description: "stale\n[hs-owner:client-x]" },
+      { id: "kp-global", kind: "page", name: "Global Q", description: "stale" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: any) => {
+        if (url.endsWith("/pages/tree?detail=basic"))
+          return { ok: true, status: 200, json: async () => ({ roots: nodes }) } as any;
+        if (init?.method === "PATCH") patched.push(url);
+        return { ok: true, status: 200, json: async () => ({}) } as any;
+      }) as any
+    );
+    const c = new HindsightClient({
+      apiUrl: "http://x",
+      bank: "repo-a",
+      log: (msg) => logs.push(msg),
+    });
+    await c.seedPages(buildPageTrigger(), {}, {
+      "client-x · Roadmap": { source_query: "plan\n[hs-owner:client-x]" },
+      "client-x · Notes": { source_query: "notes\n[hs-owner:client-x]" },
+      "client-x · Mine": { source_query: "mine\n[hs-owner:client-x]" },
+      "Global Q": { source_query: "global question" },
+    });
+    // Only the project's own page and the global page are rewritten, in the order they were seeded.
+    expect(patched.map((u) => u.split("/nodes/")[1])).toEqual(["kp-own", "kp-global"]);
+    const skipped = logs.filter((m) => m.includes("not re-syncing"));
+    expect(skipped).toHaveLength(2);
+    expect(skipped[0]).toContain('"client-x · Roadmap"');
+    expect(skipped[0]).toContain("[hs-owner:client-x]");
+  });
+
   it("listPages reads the page tree — never /mental-models", async () => {
     const calls: any[] = [];
     stubFetch(calls, async () => ({ roots: [] }));

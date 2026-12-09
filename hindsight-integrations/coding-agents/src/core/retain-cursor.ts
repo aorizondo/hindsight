@@ -97,6 +97,11 @@ export interface RetainCursor {
    *  per hook invocation from that event's cwd — a session that moves between repos (#3133) keeps
    *  its id and changes bank, and the new bank holds no document to append to. */
   bank: string;
+  /** The working folder the session last wrote from. A session replayed by another process (see
+   *  retain-hook's replayOrphanedSessions) has no folder of its own to read `paths` and the repository
+   *  file from, so the bank is routed through this. Absent on a cursor written before the field
+   *  existed, which keeps the bank-only routing it always had. */
+  directory?: string;
   /** Which bank each stretch of the transcript went to, oldest first: a stretch runs from its
    *  `from` turn to the next one's. Absent means the whole transcript is in `bank`. A session that
    *  moves to another bank follows the folder FROM THAT TURN ON (#5812): the new bank's document
